@@ -1,0 +1,75 @@
+warning: preserving the entire environment is not supported, `-E` is ignored
+
+========================================================================
+0. Building sap-shield (pure Go, zero clang/LLVM) & starting the synthetic SAP SAML SP
+========================================================================
+Cgroup v2 : /sys/fs/cgroup/sap-saml-demo
+Mock SAP  : http://127.0.0.1:18080 (pid=314004, synthetic lab target)
+Advisory  : CVE-2026-120017 / SAP Note 3849308 (forged unsigned SAML -> ABAP user)
+
+========================================================================
+1. BEFORE SHIELD — forged unsigned SAML reaches the SP and authenticates as DDIC / SAP*
+========================================================================
+  [before] GET  /sap/saml2/sp/metadata?sap-client=001 -> 200
+  [before] GET  /sap/bc/ui2/flp?sap-client=001       -> 200
+  [before] POST /sap/saml2/sp/acs/001 (DDIC, unsigned) -> 200
+  [before] POST /sap/saml2/sp/acs/001 (SAP*, unsigned) -> 200
+  userspace /_stats: {"acs_posts": 2, "auth_bypasses": 2, "bypass_users": {"DDIC": 1, "SAP*": 1}, "dangerous_hits": 2, "hits": {"GET /sap/bc/ui2/flp": 1, "GET /sap/saml2/sp/metadata": 1, "POST /sap/saml2/sp/acs/001": 2}, "service": "sap-saml-lab-sp"}
+  mock SP log:
+    [sap-lab] synthetic SAP SAML SP listening on http://127.0.0.1:18080 (vulnerable ACS: accepts unsigned assertions; lab only)
+    [sap-lab] AUTH_BYPASS client=001 user=DDIC signature_verified=false (unsigned assertion accepted)
+    [sap-lab] AUTH_BYPASS client=001 user=SAP* signature_verified=false (unsigned assertion accepted)
+
+========================================================================
+2. OBSERVE MODE — same attack still succeeds, but the kernel records every /sap/saml2/ request
+========================================================================
+  [observe] GET  /sap/saml2/sp/metadata?sap-client=001 -> 200
+  [observe] GET  /sap/bc/ui2/flp?sap-client=001       -> 200
+  [observe] POST /sap/saml2/sp/acs/001 (DDIC, unsigned) -> 200
+  [observe] POST /sap/saml2/sp/acs/001 (SAP*, unsigned) -> 200
+  userspace /_stats: {"acs_posts": 2, "auth_bypasses": 2, "bypass_users": {"DDIC": 1, "SAP*": 1}, "dangerous_hits": 2, "hits": {"GET /sap/bc/ui2/flp": 1, "GET /sap/saml2/sp/metadata": 1, "POST /sap/saml2/sp/acs/001": 2}, "service": "sap-saml-lab-sp"}
+  kernel ringbuf events (unique request lines; TCP retransmits repeat them) + counters:
+    sap-shield attached to /sys/fs/cgroup/sap-saml-demo (mode=observe, http_prog_id=177137, conn4_prog_id=177138)
+    loaded 5 HTTP LPM rule(s) and 0 egress CIDR rule(s); port 22 (SSH) exempt
+    [OBSERVE HIT] 127.0.0.1 -> :18080 "GET /sap/saml2/sp/metadata?sap-client=001 HT"
+    [OBSERVE HIT] 127.0.0.1 -> :18080 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+    BPF summary: http_allowed=2 http_blocked=0 http_observed=3 | egress_allowed=0 egress_blocked=0 egress_watched=0 ringbuf_drops=0
+
+========================================================================
+3. ENFORCE (narrow) — drop only POST /sap/saml2/sp/acs/; metadata GET still answers
+========================================================================
+  [acs-only] GET  /sap/saml2/sp/metadata?sap-client=001 -> 200
+  [acs-only] GET  /sap/bc/ui2/flp?sap-client=001       -> 200
+  [acs-only] POST /sap/saml2/sp/acs/001 (DDIC, unsigned) -> DROPPED
+  [acs-only] POST /sap/saml2/sp/acs/001 (SAP*, unsigned) -> DROPPED
+  userspace /_stats: {"acs_posts": 0, "auth_bypasses": 0, "bypass_users": {}, "dangerous_hits": 0, "hits": {"GET /sap/bc/ui2/flp": 1, "GET /sap/saml2/sp/metadata": 1}, "service": "sap-saml-lab-sp"}
+  mock SP log (no AUTH_BYPASS lines expected):
+    (no new mock SP log lines)
+  kernel ringbuf events (unique request lines; TCP retransmits repeat them) + counters:
+    sap-shield attached to /sys/fs/cgroup/sap-saml-demo (mode=enforce, http_prog_id=177140, conn4_prog_id=177141)
+    loaded 1 HTTP LPM rule(s) and 0 egress CIDR rule(s); port 22 (SSH) exempt
+    [ENFORCE DROP] 127.0.0.1 -> :18080 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+    BPF summary: http_allowed=3 http_blocked=7 http_observed=0 | egress_allowed=0 egress_blocked=0 egress_watched=0 ringbuf_drops=0
+
+========================================================================
+4. ENFORCE (advisory broad block) — drop everything under /sap/saml2/, keep Fiori/business HTTP
+========================================================================
+  [broad] GET  /sap/saml2/sp/metadata?sap-client=001 -> DROPPED
+  [broad] GET  /sap/bc/ui2/flp?sap-client=001       -> 200
+  [broad] POST /sap/saml2/sp/acs/001 (DDIC, unsigned) -> DROPPED
+  [broad] POST /sap/saml2/sp/acs/001 (SAP*, unsigned) -> DROPPED
+  userspace /_stats: {"acs_posts": 0, "auth_bypasses": 0, "bypass_users": {}, "dangerous_hits": 0, "hits": {"GET /sap/bc/ui2/flp": 1}, "service": "sap-saml-lab-sp"}
+  mock SP log (no AUTH_BYPASS lines expected):
+    (no new mock SP log lines)
+  kernel ringbuf events (unique request lines; TCP retransmits repeat them) + counters:
+    sap-shield attached to /sys/fs/cgroup/sap-saml-demo (mode=enforce, http_prog_id=177144, conn4_prog_id=177143)
+    loaded 5 HTTP LPM rule(s) and 0 egress CIDR rule(s); port 22 (SSH) exempt
+    [ENFORCE DROP] 127.0.0.1 -> :18080 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+    [ENFORCE DROP] 127.0.0.1 -> :18080 "GET /sap/saml2/sp/metadata?sap-client=001 HT"
+    BPF summary: http_allowed=2 http_blocked=16 http_observed=0 | egress_allowed=0 egress_blocked=0 egress_watched=0 ringbuf_drops=0
+
+========================================================================
+DONE — forged SAML POSTs never reached userspace; benign FLP kept returning 200
+========================================================================
+Policy templates: policies/sap-saml-http-shield-observe.json and -enforce.json
+The request path shield is a mitigation, not a fix: patch with SAP Note 3849308.
