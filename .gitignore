@@ -1,0 +1,14 @@
+# Built binaries
+/sap-shield
+/bin/
+
+# Compiled BPF objects
+*.bpf.o
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Logs & temporary files
+*.log
+.DS_Store
