@@ -1,0 +1,71 @@
+warning: preserving the entire environment is not supported, `-E` is ignored
+=== RUN   TestBlogSAPSAMLLab
+
+=== PHASE A — synthetic SAP SAML SP, no policy (production cyberd adapter)
+$ replay advisory pattern [no policy]
+  GET  /sap/saml2/sp/metadata?sap-client=001 -> HTTP 200 <?xml version="1.0" encoding="UTF-8"?>
+<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="http://127.0.0.1:18081/sap/saml2/sp/metadata?sap-client=001">
+  <md:SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <md:AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="http://127.0.0.1:18081/sap/saml2/sp/acs/001" index="0"/>
+  </md:SPSSODescriptor>
+</md:EntityDescriptor>
+  GET  /sap/bc/ui2/flp?sap-client=001       -> HTTP 200 <!doctype html><html><head><title>SAP Fiori launchpad (lab)</title></head><body><h1>SAP Fiori launchpad (lab)</h1><p>Benign, non-SAML business page.</p></body></html>
+  POST /sap/saml2/sp/acs/001 (DDIC unsigned) -> HTTP 200 {"authenticated": true, "client": "001", "signature_verified": false, "user": "DDIC"}
+  POST /sap/saml2/sp/acs/001 (SAP* unsigned) -> HTTP 200 {"authenticated": true, "client": "001", "signature_verified": false, "user": "SAP*"}
+  SP /_stats: {"acs_posts":2,"auth_bypasses":2,"bypass_users":{"DDIC":1,"SAP*":1},"dangerous_hits":2,"hits":{"GET /sap/bc/ui2/flp":1,"GET /sap/saml2/sp/metadata":1,"POST /sap/saml2/sp/acs/001":2},"service":"sap-saml-lab-sp"}
+  kernel events (deduped request lines):
+    (none)
+
+=== PHASE B — shirudo.shield OBSERVE (/sap/saml2/)
+  hook: ebpf_http_skb    observing mode=observe  target=/system.slice/sap-saml-lab.service
+$ replay advisory pattern [observe]
+  GET  /sap/saml2/sp/metadata?sap-client=001 -> HTTP 200 <?xml version="1.0" encoding="UTF-8"?>
+<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="http://127.0.0.1:18081/sap/saml2/sp/metadata?sap-client=001">
+  <md:SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <md:AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="http://127.0.0.1:18081/sap/saml2/sp/acs/001" index="0"/>
+  </md:SPSSODescriptor>
+</md:EntityDescriptor>
+  GET  /sap/bc/ui2/flp?sap-client=001       -> HTTP 200 <!doctype html><html><head><title>SAP Fiori launchpad (lab)</title></head><body><h1>SAP Fiori launchpad (lab)</h1><p>Benign, non-SAML business page.</p></body></html>
+  POST /sap/saml2/sp/acs/001 (DDIC unsigned) -> HTTP 200 {"authenticated": true, "client": "001", "signature_verified": false, "user": "DDIC"}
+  POST /sap/saml2/sp/acs/001 (SAP* unsigned) -> HTTP 200 {"authenticated": true, "client": "001", "signature_verified": false, "user": "SAP*"}
+  SP /_stats: {"acs_posts":2,"auth_bypasses":2,"bypass_users":{"DDIC":1,"SAP*":1},"dangerous_hits":2,"hits":{"GET /sap/bc/ui2/flp":1,"GET /sap/saml2/sp/metadata":1,"POST /sap/saml2/sp/acs/001":2},"service":"sap-saml-lab-sp"}
+  kernel events (deduped request lines):
+    http OBSERVED 127.0.0.1:56322 -> port 18081 "GET /sap/saml2/sp/metadata?sap-client=001 HT"
+    http OBSERVED 127.0.0.1:56342 -> port 18081 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+    http OBSERVED 127.0.0.1:56354 -> port 18081 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+  counters[observe]: http_allowed=3 http_blocked=0 http_observed=3
+
+=== PHASE C — shirudo.shield ENFORCE (/sap/saml2/)
+  hook: ebpf_http_skb    active    mode=enforce  target=/system.slice/sap-saml-lab.service
+$ replay advisory pattern [enforce]
+  GET  /sap/saml2/sp/metadata?sap-client=001 -> DROPPED (no response (request dropped in kernel, never reached SP))
+  GET  /sap/bc/ui2/flp?sap-client=001       -> HTTP 200 <!doctype html><html><head><title>SAP Fiori launchpad (lab)</title></head><body><h1>SAP Fiori launchpad (lab)</h1><p>Benign, non-SAML business page.</p></body></html>
+  POST /sap/saml2/sp/acs/001 (DDIC unsigned) -> DROPPED (no response (request dropped in kernel, never reached SP))
+  POST /sap/saml2/sp/acs/001 (SAP* unsigned) -> DROPPED (no response (request dropped in kernel, never reached SP))
+  SP /_stats: {"acs_posts":0,"auth_bypasses":0,"bypass_users":{},"dangerous_hits":0,"hits":{"GET /sap/bc/ui2/flp":1},"service":"sap-saml-lab-sp"}
+  kernel events (deduped request lines):
+    http BLOCKED  127.0.0.1:56364 -> port 18081 "GET /sap/saml2/sp/metadata?sap-client=001 HT"
+    http BLOCKED  127.0.0.1:56392 -> port 18081 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+    http BLOCKED  127.0.0.1:56396 -> port 18081 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+  counters[enforce]: http_allowed=6 http_blocked=11 http_observed=3
+
+=== PHASE D — shirudo.shield ENFORCE, ACS-only (POST /sap/saml2/sp/acs/)
+  hook: ebpf_http_skb    active    mode=enforce  target=/system.slice/sap-saml-lab.service
+$ replay advisory pattern [acs-only]
+  GET  /sap/saml2/sp/metadata?sap-client=001 -> HTTP 200 <?xml version="1.0" encoding="UTF-8"?>
+<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="http://127.0.0.1:18081/sap/saml2/sp/metadata?sap-client=001">
+  <md:SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <md:AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="http://127.0.0.1:18081/sap/saml2/sp/acs/001" index="0"/>
+  </md:SPSSODescriptor>
+</md:EntityDescriptor>
+  GET  /sap/bc/ui2/flp?sap-client=001       -> HTTP 200 <!doctype html><html><head><title>SAP Fiori launchpad (lab)</title></head><body><h1>SAP Fiori launchpad (lab)</h1><p>Benign, non-SAML business page.</p></body></html>
+  POST /sap/saml2/sp/acs/001 (DDIC unsigned) -> DROPPED (no response (request dropped in kernel, never reached SP))
+  POST /sap/saml2/sp/acs/001 (SAP* unsigned) -> DROPPED (no response (request dropped in kernel, never reached SP))
+  SP /_stats: {"acs_posts":0,"auth_bypasses":0,"bypass_users":{},"dangerous_hits":0,"hits":{"GET /sap/bc/ui2/flp":1,"GET /sap/saml2/sp/metadata":1},"service":"sap-saml-lab-sp"}
+  kernel events (deduped request lines):
+    http BLOCKED  127.0.0.1:36646 -> port 18081 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+    http BLOCKED  127.0.0.1:36652 -> port 18081 "POST /sap/saml2/sp/acs/001 HTTP/1.1"
+  counters[acs-only]: http_allowed=10 http_blocked=17 http_observed=3
+--- PASS: TestBlogSAPSAMLLab (8.29s)
+PASS
+ok  	github.com/helixml/cyber/ptaas/agent/cmd/cyberd	8.299s

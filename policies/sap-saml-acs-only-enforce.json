@@ -1,0 +1,11 @@
+{
+  "shield_id": "cve-2026-120017-sap-saml-acs",
+  "package": "sap-abap",
+  "fixes": ["CVE-2026-120017"],
+  "mode": "enforce",
+  "target": "stock_ebpf",
+  "hook": "cgroup_skb/ingress",
+  "unit": "sap-lab.service",
+  "http_ports": [18080],
+  "http_deny_paths": ["POST /sap/saml2/sp/acs/"]
+}
